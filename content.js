@@ -6,10 +6,10 @@
  *   1. Captions likely render in an IFRAME (or Shadow DOM). The widget frame
  *      now also scrapes iframes (same-origin only) and all frames forward
  *      found lines to the background worker, which aggregates them in
- *      chrome.storage. Any frame that reaches "meeting end" can flush them.
+ *      api.storage. Any frame that reaches "meeting end" can flush them.
  *   2. Container/roster lookups pierce open shadow roots.
  *   3. Pending writes survive navigation: they are handed to the background
- *      worker (chrome.storage) and auto-flushed on the next Teams page load.
+ *      worker (api.storage) and auto-flushed on the next Teams page load.
  *   4. New 🔍 button dumps a DOM diagnostic (frames, shadow roots, selectors
  *      found, line counts) to the console and clipboard for calibration.
  *   5. Widget shows which frame found captions; folder authorize reminder
@@ -18,6 +18,9 @@
 (() => {
   "use strict";
   if (window.__ttcLoaded) return; // avoid double-injection on SPA re-nav
+
+  // Firefox/Zen uses the promise-based "browser" namespace; Chrome keeps "chrome".
+  const api = (typeof browser !== "undefined" && browser?.runtime) ? browser : chrome;
   window.__ttcLoaded = true;
 
   const log = (...a) => console.log("[TTC]", ...a);
@@ -317,7 +320,7 @@
     if (!batch.length) return;
     lastForwarded = all.length;
     try {
-      const r = await chrome.runtime.sendMessage({ type: "ttc-line-batch", lines: batch });
+      const r = await api.runtime.sendMessage({ type: "ttc-line-batch", lines: batch });
       if (r?.ok) bgLineCount += batch.length;
     } catch (e) { log("forward failed", e); }
   }
@@ -500,13 +503,13 @@
    *  the COPILOT TAB itself inject + send it. The Copilot page is a different
    *  origin, so this content script must ALSO run there (manifest match) and
    *  pick the parked prompt up. Flow:
-   *    meeting tab: save transcript -> park prompt (chrome.storage) -> open tab
+   *    meeting tab: save transcript -> park prompt (api.storage) -> open tab
    *    copilot tab: ttc-copilot.js sees parked prompt -> injects into Lexical
    *                 editor -> clicks Send -> parks nothing, done. */
   async function runBridge({ prompt }) {
     // 1) Park the prompt for the Copilot tab to pick up (survives context death).
     try {
-      await chrome.storage.local.set({
+      await api.storage.local.set({
         ttc_autopaste: { prompt, at: Date.now(), title: meetingTitle || "" },
       });
     } catch (e) {
@@ -519,7 +522,7 @@
     let tabOk = false;
     try {
       const r = await Promise.race([
-        chrome.runtime?.sendMessage({ type: "ttc-open-tab", url: copilotUrl }),
+        api.runtime?.sendMessage({ type: "ttc-open-tab", url: copilotUrl }),
         new Promise((res) => setTimeout(() => res(null), 1500)),
       ]);
       tabOk = !!r?.ok;
@@ -536,11 +539,11 @@
     const flush = async () => {
       window.removeEventListener("click", flush, true);
       try {
-        const st = await chrome.storage.local.get(["ttc_clip_prompt"]);
+        const st = await api.storage.local.get(["ttc_clip_prompt"]);
         const p = st.ttc_clip_prompt;
         if (!p) return;
         await navigator.clipboard.writeText(p);
-        await chrome.storage.local.remove("ttc_clip_prompt");
+        await api.storage.local.remove("ttc_clip_prompt");
         toast("prompt 已補複製 — 到 Copilot 分頁貼上送出");
       } catch (e) { toast("補複製失敗：仍無剪貼簿權限"); }
     };
@@ -552,14 +555,14 @@
    *  the meeting tab is long gone. */
   async function tryFlushPrompt() {
     try {
-      const st = await chrome.storage.local.get(["ttc_clip_prompt", "ttc_clip_at"]);
+      const st = await api.storage.local.get(["ttc_clip_prompt", "ttc_clip_at"]);
       const p = st.ttc_clip_prompt;
       if (!p) return;
       // Only auto-flush prompts younger than 24h; older ones stay until a click.
       if (Date.now() - (st.ttc_clip_at || 0) > 24 * 3600 * 1000) return;
       try {
         await navigator.clipboard.writeText(p);
-        await chrome.storage.local.remove("ttc_clip_prompt");
+        await api.storage.local.remove("ttc_clip_prompt");
         toast("已補複製上次的會議記錄 prompt — 到 Copilot 貼上送出");
       } catch (_) { armPromptFlush(); }
     } catch (_) {}
@@ -572,7 +575,7 @@
     const local = Array.from(entries.values()).sort((a, b) => a.order - b.order);
     let bg = [];
     try {
-      const r = await chrome.runtime.sendMessage({ type: "ttc-get-lines" });
+      const r = await api.runtime.sendMessage({ type: "ttc-get-lines" });
       if (r?.ok && Array.isArray(r.lines)) bg = r.lines;
     } catch (_) {}
     // Merge, dedupe by speaker+text+tsMs bucket, keep chronological order.
@@ -590,12 +593,13 @@
 
   async function start(fromAuto) {
     if (!fsaSupported()) {
-      toast("此瀏覽器不支援 File System Access API，請用桌面版 Chrome / Arc。");
-      return;
+      // Firefox/Zen: no File System Access API — keep capturing; stop() saves
+      // via the download channel (see stop() / flushParkedCore()).
+      toast("此瀏覽器沒有 File System Access API — 存檔改走「下載」資料夾通道。");
     }
     // Fresh meeting: drop lines left in the background aggregate so the
     // previous meeting's captions can never leak into this transcript.
-    try { await chrome.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
+    try { await api.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
     entries.clear();
     participants.clear();
     orderCounter = 0;
@@ -640,10 +644,15 @@
         await writeFile(handle, name, md);
         saved = true;
         try { await handle.getDirectoryHandle("minutes", { create: true }); } catch (_) {}
+      } else if (!fsaSupported()) {
+        // Firefox/Zen: no folder picker — the download channel IS the save
+        // path (point the browser download dir at the OneDrive folder).
+        downloadFallback(name, md);
+        saved = true;
       } else {
-        // Defer to a gesture now; ALSO park in chrome.storage so the next
+        // Defer to a gesture now; ALSO park in api.storage so the next
         // Teams page load can flush it even if this tab dies (SPA teardown).
-        await chrome.storage.local.set({
+        await api.storage.local.set({
           ttc_pending: {
             name, content: md, tenantKey, prompt,
             savedAt: Date.now(),
@@ -661,7 +670,7 @@
     if (saved) {
       lastFile = name;
       // Clear the bg aggregate once safely written.
-      try { await chrome.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
+      try { await api.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
       runBridge({ prompt });
     }
     renderUI();
@@ -683,7 +692,7 @@
       });
     }
     try {
-      const st = await chrome.storage.local.get("ttc_pending");
+      const st = await api.storage.local.get("ttc_pending");
       const p = st.ttc_pending;
       if (!p || !p.name) return;
       toast("有上次未存檔的逐字稿 — 按「💾 補存」按鈕存檔");
@@ -703,7 +712,7 @@
     };
     let p = null;
     try {
-      p = (await chrome.storage.local.get("ttc_pending")).ttc_pending;
+      p = (await api.storage.local.get("ttc_pending")).ttc_pending;
     } catch (_) {}
     if (!p || !p.name) { toast("沒有待補存的逐字稿"); return; }
     const key = p.tenantKey || tenantKeyNow();
@@ -717,7 +726,7 @@
     try {
       downloadFallback(p.name, p.content);
       log("downloaded via <a download> channel");
-      await chrome.storage.local.remove("ttc_pending");
+      await api.storage.local.remove("ttc_pending");
       toast(`已下載：${p.name}（在「下載」資料夾）— 請搬進 OneDrive/transcript，或按 📁 重選本機資料夾`);
       runBridge({ prompt: p.prompt });
       renderUI();
@@ -753,7 +762,7 @@
   }
 
   async function afterFlush(p) {
-    await chrome.storage.local.remove("ttc_pending");
+    await api.storage.local.remove("ttc_pending");
     toast(`已存檔：${p.name}`);
     lastFile = p.name;
     updateStatus(true);
@@ -771,6 +780,10 @@
   }
 
   async function pickFolder() {
+    if (!fsaSupported()) {
+      toast("此瀏覽器不支援資料夾授權 — 逐字稿直接存到「下載」資料夾（可把下載資料夾設成 OneDrive/transcript）");
+      return;
+    }
     try {
       const key = tenantKeyNow();
       const h = await ensureFolderFor(key, true);
@@ -889,12 +902,12 @@
   setInterval(() => { if (capturing && !meetingTitle) meetingTitle = getMeetingTitle(); }, 3000);
 
   // ---------------------------------------------------------------------------
-  // Status shared with the popup via chrome.storage.local
+  // Status shared with the popup via api.storage.local
   // ---------------------------------------------------------------------------
   let lastFile = "";
   function updateStatus(savedOk) {
     try {
-      chrome.storage?.local.set({
+      api.storage?.local.set({
         ttc_status: {
           capturing,
           auto: autoMode,
@@ -958,10 +971,11 @@
     ui.querySelector("#ttc-toggle").addEventListener("click", () => (capturing ? stop(false) : start(false)));
     ui.querySelector("#ttc-flush").addEventListener("click", () => flushParkedCore());
     ui.querySelector("#ttc-folder").addEventListener("click", () => pickFolder());
+    if (!fsaSupported()) ui.querySelector("#ttc-folder").style.display = "none"; // Zen/Firefox: no FSA picker
     ui.querySelector("#ttc-diag").addEventListener("click", () => runDiagnostics());
     ui.querySelector("#ttc-auto").addEventListener("click", () => {
       autoMode = !autoMode;
-      try { chrome.storage.local.set({ ttc_auto: autoMode }).catch(() => {}); } catch (_) {}
+      try { api.storage.local.set({ ttc_auto: autoMode }).catch(() => {}); } catch (_) {}
       renderUI();
       toast(autoMode ? "AUTO 已開啟" : "AUTO 已關閉（手動模式）");
     });
@@ -981,7 +995,7 @@
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
         try {
-          chrome.storage.local.set({ [storageKey]: position }).catch(() => {});
+          api.storage.local.set({ [storageKey]: position }).catch(() => {});
         } catch (_) {}
       }, 150);
     };
@@ -1043,7 +1057,7 @@
     new ResizeObserver(keepVisible).observe(ui);
     keepVisible();
     try {
-      chrome.storage.local.get(storageKey).then((result) => {
+      api.storage.local.get(storageKey).then((result) => {
         const saved = result[storageKey];
         if (!interacted && Number.isFinite(saved?.left) && Number.isFinite(saved?.top)) {
           moveTo(saved.left, saved.top);
@@ -1070,7 +1084,7 @@
     cnt.textContent = `${entries.size + bgLineCount} 行`;
     // Visible affordance: a parked transcript exists and still needs a home.
     let hasPending = false;
-    try { hasPending = !!(await chrome.storage.local.get("ttc_pending")).ttc_pending; } catch (_) {}
+    try { hasPending = !!(await api.storage.local.get("ttc_pending")).ttc_pending; } catch (_) {}
     const flushBtn = ui.querySelector("#ttc-flush");
     if (flushBtn) flushBtn.style.display = hasPending ? "" : "none";
     tenantEl.textContent = tenantEmail || "";
@@ -1095,7 +1109,7 @@
 
   // Popup can ask the content script to (re)pick a folder or read status.
   try {
-    chrome.runtime?.onMessage.addListener((msg, _sender, sendResponse) => {
+    api.runtime?.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.type === "ttc-pick-folder") { pickFolder(); sendResponse({ ok: true }); }
       if (msg?.type === "ttc-get-status") {
         sendResponse({
@@ -1119,7 +1133,7 @@
       if (stored) handles.set(key, stored);
     } catch (_) {}
     try {
-      const res = await chrome.storage?.local.get(["ttc_auto", "ttc_copilot_url"]);
+      const res = await api.storage?.local.get(["ttc_auto", "ttc_copilot_url"]);
       if (res && typeof res.ttc_auto === "boolean") autoMode = res.ttc_auto;
       if (res && typeof res.ttc_copilot_url === "string" && res.ttc_copilot_url) copilotUrl = res.ttc_copilot_url;
     } catch (_) {}

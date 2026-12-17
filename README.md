@@ -87,3 +87,22 @@ Teams 的字幕 DOM 沒有公開文件，且會隨版本改變。若擷取結果
 | `manifest.json` | MV3 設定 |
 | `content.js` | 注入浮動按鈕、擷取字幕、寫檔 |
 | `popup.html` / `popup.js` | 工具列狀態視窗 |
+
+## Zen Browser（Firefox）版
+
+Zen 是 Firefox（Gecko）底，與 Chrome 版共用同一份 JS，差異：
+
+- 用 `manifest.firefox.json`（MV2、`background.scripts`、`browser_action`）取代 Chrome MV3 manifest。
+- 沒有 File System Access API → 不需要選 📁 資料夾；存檔一律走 **下載通道**（`<a download>`）。
+  想直接進 OneDrive：把 Zen 的下載資料夾設成 OneDrive 的 transcript 資料夾，並關閉「每次下載都詢問儲存位置」。
+- `stop()` 時若偵測不到 FSA，會直接觸發下載（不走暫存/手勢補存）。
+
+打包與安裝：
+
+```sh
+./build-zen.sh   # 產生 teams-transcript-capture.xpi
+```
+
+- **暫時載入（開發）**：Zen 開 `about:debugging` → This browser → Load Temporary Add-on → 選 `.xpi`（重啟後失效）。
+- **永久安裝**：把 `.xpi` 拖進 `about:addons` 安裝。若被擋，到 `about:config` 確認 `xpinstall.signatures.required = false`（Zen 預設允許未簽署擴充）。
+- 開發循環可用 `npx web-ext run --source-dir dist-zen --firefox-binary /path/to/Zen.app/Contents/MacOS/zen`（先把 build 腳本裡的 `rm -rf "$DIST"` 註解掉）。

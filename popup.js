@@ -1,5 +1,7 @@
 /* Popup: read-only status view. State is written by the content script into
- * chrome.storage.local under `ttc_status`. */
+ * api.storage.local under `ttc_status`. */
+// Firefox/Zen: promise-based "browser" namespace; Chrome keeps "chrome".
+const api = (typeof browser !== "undefined" && browser?.runtime) ? browser : chrome;
 function render(s) {
   const state = document.getElementById("state");
   const dot = document.getElementById("dot");
@@ -23,7 +25,7 @@ function render(s) {
   file.textContent = s.lastFile || "—";
 }
 
-chrome.storage.local.get("ttc_status", (r) => render(r.ttc_status));
-chrome.storage.onChanged.addListener((changes) => {
+api.storage.local.get("ttc_status", (r) => render(r.ttc_status));
+api.storage.onChanged.addListener((changes) => {
   if (changes.ttc_status) render(changes.ttc_status.newValue);
 });

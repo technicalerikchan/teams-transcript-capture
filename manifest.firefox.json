@@ -1,0 +1,58 @@
+{
+  "manifest_version": 2,
+  "name": "Teams Transcript Capture",
+  "version": "0.3.1",
+  "description": "Auto-capture of Microsoft Teams (web) live-caption transcripts: auto start/stop, meeting-aware naming, download-channel save (Firefox/Zen build), fully-automatic M365 Copilot minutes (auto-paste + send).",
+  "permissions": [
+    "storage",
+    "tabs",
+    "https://teams.microsoft.com/*",
+    "https://*.teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://teams.cloud.microsoft/*",
+    "https://*.cloud.microsoft/*",
+    "https://m365.cloud.microsoft/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ],
+    "persistent": false
+  },
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_title": "Teams Transcript Capture"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://*.teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://teams.cloud.microsoft/*",
+        "https://*.cloud.microsoft/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://m365.cloud.microsoft/chat*",
+        "https://m365.cloud.microsoft/*"
+      ],
+      "js": [
+        "copilot.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "teams-transcript-capture@erikchan",
+      "strict_min_version": "115.0"
+    }
+  }
+}
