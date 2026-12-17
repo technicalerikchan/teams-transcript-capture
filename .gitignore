@@ -10,3 +10,5 @@ dist-zen/
 *.xpi
 dist-zen/
 .pi/
+__pycache__/
+*.pyc
