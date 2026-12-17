@@ -7,10 +7,10 @@
  *   1. Captions likely render in an IFRAME (or Shadow DOM). The widget frame
  *      now also scrapes iframes (same-origin only) and all frames forward
  *      found lines to the background worker, which aggregates them in
- *      chrome.storage. Any frame that reaches "meeting end" can flush them.
+ *      api.storage. Any frame that reaches "meeting end" can flush them.
  *   2. Container/roster lookups pierce open shadow roots.
  *   3. Pending writes survive navigation: they are handed to the background
- *      worker (chrome.storage) and auto-flushed on the next Teams page load.
+ *      worker (api.storage) and auto-flushed on the next Teams page load.
  *   4. New 🔍 button dumps a DOM diagnostic (frames, shadow roots, selectors
  *      found, line counts) to the console and clipboard for calibration.
  *   5. Widget shows which frame found captions; folder authorize reminder
@@ -21,8 +21,11 @@
   if (window.__ttcLoaded) return; // avoid double-injection on SPA re-nav
   window.__ttcLoaded = true;
 
+  // Firefox/Zen: promise-based "browser" namespace; Chrome keeps "chrome".
+  const api = (typeof browser !== 'undefined' && browser?.runtime) ? browser : globalThis.chrome;
+
   const log = (...a) => console.log("[TTC]", ...a);
-  const VERSION = chrome.runtime.getManifest().version;
+  const VERSION = api.runtime.getManifest().version;
   const loadedAt = new Date().toISOString();
   let lastSaveResult = null;
 
@@ -176,7 +179,7 @@
   let captureTenant = null;
   const routeNow = () => capturing ? captureRoute : resolveRoute(routeSelection, tenantKeyNow());
   const folderNow = () => ROUTES[routeNow()]?.folder || "請選擇 CDK / Tao";
-  const getPending = async () => pendingItems(await chrome.storage.local.get(null));
+  const getPending = async () => pendingItems(await api.storage.local.get(null));
   let copilotUrl = "https://m365.cloud.microsoft/chat";
 
   // Persist metadata only: diagnostics must not include transcript/prompt bodies.
@@ -190,7 +193,7 @@
       folder: pending.destination?.replace(/\/[^/]+$/, "") || ROUTES[pending.route]?.folder || null,
       error: error ? { name: error.name || "Error", message: String(error.message || error) } : null,
     };
-    try { await chrome.storage.local.set({ ttc_last_save: lastSaveResult }); }
+    try { await api.storage.local.set({ ttc_last_save: lastSaveResult }); }
     catch (e) { log("save diagnostics persistence failed", e); }
   }
 
@@ -320,7 +323,7 @@
     if (!batch.length) return;
     lastForwarded = all.length;
     try {
-      const r = await chrome.runtime.sendMessage({ type: "ttc-line-batch", lines: batch });
+      const r = await api.runtime.sendMessage({ type: "ttc-line-batch", lines: batch });
       if (r?.ok) bgLineCount += batch.length;
     } catch (e) { log("forward failed", e); }
   }
@@ -503,13 +506,13 @@
    *  the COPILOT TAB itself inject + send it. The Copilot page is a different
    *  origin, so this content script must ALSO run there (manifest match) and
    *  pick the parked prompt up. Flow:
-   *    meeting tab: save transcript -> park prompt (chrome.storage) -> open tab
+   *    meeting tab: save transcript -> park prompt (api.storage) -> open tab
    *    copilot tab: ttc-copilot.js sees parked prompt -> injects into Lexical
    *                 editor -> clicks Send -> parks nothing, done. */
   async function runBridge({ prompt }) {
     // 1) Park the prompt for the Copilot tab to pick up (survives context death).
     try {
-      await chrome.storage.local.set({
+      await api.storage.local.set({
         ttc_autopaste: { prompt, at: Date.now(), title: meetingTitle || "" },
       });
     } catch (e) {
@@ -522,7 +525,7 @@
     let tabOk = false;
     try {
       const r = await Promise.race([
-        chrome.runtime?.sendMessage({ type: "ttc-open-tab", url: copilotUrl }),
+        api.runtime?.sendMessage({ type: "ttc-open-tab", url: copilotUrl }),
         new Promise((res) => setTimeout(() => res(null), 1500)),
       ]);
       tabOk = !!r?.ok;
@@ -539,11 +542,11 @@
     const flush = async () => {
       window.removeEventListener("click", flush, true);
       try {
-        const st = await chrome.storage.local.get(["ttc_clip_prompt"]);
+        const st = await api.storage.local.get(["ttc_clip_prompt"]);
         const p = st.ttc_clip_prompt;
         if (!p) return;
         await navigator.clipboard.writeText(p);
-        await chrome.storage.local.remove("ttc_clip_prompt");
+        await api.storage.local.remove("ttc_clip_prompt");
         toast("prompt 已補複製 — 到 Copilot 分頁貼上送出");
       } catch (e) { toast("補複製失敗：仍無剪貼簿權限"); }
     };
@@ -555,14 +558,14 @@
    *  the meeting tab is long gone. */
   async function tryFlushPrompt() {
     try {
-      const st = await chrome.storage.local.get(["ttc_clip_prompt", "ttc_clip_at"]);
+      const st = await api.storage.local.get(["ttc_clip_prompt", "ttc_clip_at"]);
       const p = st.ttc_clip_prompt;
       if (!p) return;
       // Only auto-flush prompts younger than 24h; older ones stay until a click.
       if (Date.now() - (st.ttc_clip_at || 0) > 24 * 3600 * 1000) return;
       try {
         await navigator.clipboard.writeText(p);
-        await chrome.storage.local.remove("ttc_clip_prompt");
+        await api.storage.local.remove("ttc_clip_prompt");
         toast("已補複製上次的會議記錄 prompt — 到 Copilot 貼上送出");
       } catch (_) { armPromptFlush(); }
     } catch (_) {}
@@ -575,7 +578,7 @@
     const local = Array.from(entries.values()).sort((a, b) => a.order - b.order);
     let bg = [];
     try {
-      const r = await chrome.runtime.sendMessage({ type: "ttc-get-lines" });
+      const r = await api.runtime.sendMessage({ type: "ttc-get-lines" });
       if (r?.ok && Array.isArray(r.lines)) bg = r.lines;
     } catch (_) {}
     // Merge, dedupe by speaker+text+tsMs bucket, keep chronological order.
@@ -595,13 +598,13 @@
     detectTenant();
     captureTenant = tenantKeyNow();
     try {
-      const resolved = await chrome.runtime.sendMessage({ type: "ttc-get-route", tenantKey: captureTenant });
+      const resolved = await api.runtime.sendMessage({ type: "ttc-get-route", tenantKey: captureTenant });
       captureRoute = resolved?.route || null;
       if (resolved?.selection) routeSelection = resolved.selection;
     } catch (_) { captureRoute = resolveRoute(routeSelection, captureTenant); }
     // Fresh meeting: drop lines left in the background aggregate so the
     // previous meeting's captions can never leak into this transcript.
-    try { await chrome.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
+    try { await api.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
     entries.clear();
     participants.clear();
     orderCounter = 0;
@@ -647,16 +650,16 @@
   async function savePending(pending) {
     let parked = false;
     try {
-      await chrome.storage.local.set({ [pendingKey(pending)]: pending });
+      await api.storage.local.set({ [pendingKey(pending)]: pending });
       parked = true;
       await recordSaveResult("writing", pending);
-      const result = await chrome.runtime.sendMessage({ type: "ttc-save-transcript", pending });
+      const result = await api.runtime.sendMessage({ type: "ttc-save-transcript", pending });
       if (validRoute(result?.route)) pending.route = result.route;
       if (!result?.ok || typeof result.path !== "string") throw new Error(result?.error || "本機寫檔程式未回應");
       await recordSaveResult("saved", { ...pending, route: result.route, destination: result.path });
       lastFile = result.path.split("/").pop();
       toast(`已存入 ${ROUTES[result.route]?.label || result.route} OneDrive：${lastFile}`);
-      try { await chrome.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
+      try { await api.storage.local.set({ ttc_bg_lines: [], ttc_bg_count: 0 }); } catch (_) {}
       updateStatus(true);
       if (pending.prompt) runBridge({ prompt: pending.prompt });
     } catch (error) {
@@ -702,7 +705,7 @@
 
   async function pickFolder() {
     try {
-      const result = await chrome.runtime.sendMessage({ type: "ttc-routing-status" });
+      const result = await api.runtime.sendMessage({ type: "ttc-routing-status" });
       if (!result?.ok) throw new Error(result?.error || "本機寫檔程式未連線");
       const target = result.routes[routeNow()];
       toast(target ? `${target.available ? "OneDrive 已連線" : "OneDrive 未掛載"}：${target.path}` : "請從旁邊的分流選單選擇 CDK 或 Tao");
@@ -745,7 +748,7 @@
       }));
     let saveDiagnostics = { lastSave: lastSaveResult, pending: null };
     try {
-      const stored = await chrome.storage.local.get(null);
+      const stored = await api.storage.local.get(null);
       saveDiagnostics = {
         lastSave: lastSaveResult || stored.ttc_last_save || null,
         pending: pendingItems(stored).map(p => ({ name: p.name, tenantKey: p.tenantKey, route: p.route, savedAt: p.savedAt })),
@@ -852,12 +855,12 @@
   setInterval(() => { if (capturing && !meetingTitle) meetingTitle = getMeetingTitle(); }, 3000);
 
   // ---------------------------------------------------------------------------
-  // Status shared with the popup via chrome.storage.local
+  // Status shared with the popup via api.storage.local
   // ---------------------------------------------------------------------------
   let lastFile = "";
   function updateStatus(savedOk) {
     try {
-      chrome.storage?.local.set({
+      api.storage?.local.set({
         ttc_status: {
           capturing,
           auto: autoMode,
@@ -926,14 +929,14 @@
     ui.querySelector("#ttc-download").addEventListener("click", () => downloadPending());
     ui.querySelector("#ttc-route").addEventListener("change", async (event) => {
       routeSelection = event.target.value;
-      await chrome.storage.local.set({ ttc_route: routeSelection });
+      await api.storage.local.set({ ttc_route: routeSelection });
       toast(capturing ? "分流設定已記住，適用下一場會議；本場保留原目的地。" : "分流設定已記住，適用此 Arc profile。");
       updateStatus();
     });
     ui.querySelector("#ttc-diag").addEventListener("click", () => runDiagnostics());
     ui.querySelector("#ttc-auto").addEventListener("click", () => {
       autoMode = !autoMode;
-      try { chrome.storage.local.set({ ttc_auto: autoMode }).catch(() => {}); } catch (_) {}
+      try { api.storage.local.set({ ttc_auto: autoMode }).catch(() => {}); } catch (_) {}
       renderUI();
       toast(autoMode ? "AUTO 已開啟" : "AUTO 已關閉（手動模式）");
     });
@@ -953,7 +956,7 @@
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
         try {
-          chrome.storage.local.set({ [storageKey]: position }).catch(() => {});
+          api.storage.local.set({ [storageKey]: position }).catch(() => {});
         } catch (_) {}
       }, 150);
     };
@@ -1015,7 +1018,7 @@
     new ResizeObserver(keepVisible).observe(ui);
     keepVisible();
     try {
-      chrome.storage.local.get(storageKey).then((result) => {
+      api.storage.local.get(storageKey).then((result) => {
         const saved = result[storageKey];
         if (!interacted && Number.isFinite(saved?.left) && Number.isFinite(saved?.top)) {
           moveTo(saved.left, saved.top);
@@ -1069,7 +1072,7 @@
 
   // Popup can ask the content script to (re)pick a folder or read status.
   try {
-    chrome.runtime?.onMessage.addListener((msg, _sender, sendResponse) => {
+    api.runtime?.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.type === "ttc-pick-folder") { pickFolder(); sendResponse({ ok: true }); }
       if (msg?.type === "ttc-get-status") {
         sendResponse({
@@ -1082,7 +1085,7 @@
     });
   } catch (_) {}
 
-  chrome.storage.onChanged.addListener((changes, area) => {
+  api.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.ttc_route) {
       routeSelection = validRoute(changes.ttc_route.newValue) ? changes.ttc_route.newValue : "auto";
       updateStatus();
@@ -1093,7 +1096,7 @@
   (async () => {
     detectTenant();
     try {
-      const res = await chrome.storage?.local.get(["ttc_auto", "ttc_copilot_url", "ttc_route"]);
+      const res = await api.storage?.local.get(["ttc_auto", "ttc_copilot_url", "ttc_route"]);
       if (validRoute(res?.ttc_route)) routeSelection = res.ttc_route;
       if (res && typeof res.ttc_auto === "boolean") autoMode = res.ttc_auto;
       if (res && typeof res.ttc_copilot_url === "string" && res.ttc_copilot_url) copilotUrl = res.ttc_copilot_url;

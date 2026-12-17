@@ -1,27 +1,40 @@
 /* Local OneDrive routing and durable save retries (MV3 service worker). */
-importScripts('routing.js');
+if (typeof importScripts === 'function') importScripts('routing.js'); // Chrome MV3 worker
+// Firefox/Zen MV2 event page: routing.js is loaded as the first background script.
+const api = (typeof browser !== 'undefined' && browser?.runtime) ? browser : globalThis.chrome;
 const { validRoute, resolveRoute, routeForTenant, pendingKey } = TtcRouting;
 const HOST = 'com.teams_transcript_capture.writer';
 const LINE_CAP = 5000;
 let saveQueue = Promise.resolve();
 
 function allowedSender(sender) {
-  if (sender.id !== chrome.runtime.id) return false;
+  if (sender.id !== api.runtime.id) return false;
   try {
     const url = new URL(sender.url);
-    if (url.protocol === 'chrome-extension:') return url.hostname === chrome.runtime.id;
+    if (url.protocol === 'chrome-extension:') return url.hostname === api.runtime.id;
     return url.protocol === 'https:' && (['teams.cloud.microsoft', 'teams.live.com', 'teams.microsoft.com'].includes(url.hostname) || url.hostname.endsWith('.teams.microsoft.com'));
   } catch (_) { return false; }
 }
 
 function nativeMessage(message) {
+  // Chrome: callback + runtime.lastError. Firefox/Zen: sendNativeMessage
+  // returns a Promise and ignores the callback argument.
   return new Promise((resolve, reject) => {
-    chrome.runtime.sendNativeMessage(HOST, message, result => {
-      const error = chrome.runtime.lastError;
-      if (error) reject(new Error(`本機寫檔程式未連線：${error.message}`));
-      else if (!result?.ok) reject(new Error(result?.error || '本機寫檔失敗'));
-      else resolve(result);
-    });
+    let settled = false;
+    try {
+      const maybe = api.runtime.sendNativeMessage(HOST, message, (result) => {
+        settled = true;
+        const error = api.runtime.lastError;
+        if (error) reject(new Error(`本機寫檔程式未連線：${error.message}`));
+        else if (!result?.ok) reject(new Error(result?.error || '本機寫檔失敗'));
+        else resolve(result);
+      });
+      if (!settled && maybe && typeof maybe.then === 'function') {
+        maybe.then(resolve, (error) => reject(new Error(`本機寫檔程式未連線：${error?.message || error}`)));
+      }
+    } catch (error) {
+      reject(new Error(`本機寫檔程式未連線：${error?.message || error}`));
+    }
   });
 }
 
@@ -55,7 +68,7 @@ async function saveTranscript(input) {
     return { ok: false, error: '無效的逐字稿資料' };
   }
   const key = pendingKey(input);
-  const settings = await chrome.storage.local.get(['ttc_route', key]);
+  const settings = await api.storage.local.get(['ttc_route', key]);
   const existing = settings[key];
   if (existing && (existing.content !== input.content || existing.tenantKey !== input.tenantKey || existing.name !== input.name || existing.route !== input.route)) {
     return { ok: false, error: '待存檔 ID 衝突；保留原始暫存' };
@@ -64,7 +77,7 @@ async function saveTranscript(input) {
   // pending items prefer their recorded tenant, never today's other tenant.
   const route = validRoute(input.route) ? input.route : routeForTenant(input.tenantKey) || resolveRoute(settings.ttc_route, null);
   const pending = { ...input, route };
-  await chrome.storage.local.set({ [key]: pending });
+  await api.storage.local.set({ [key]: pending });
   let result;
   let error = null;
   try {
@@ -77,22 +90,22 @@ async function saveTranscript(input) {
     route, folder: result?.path?.replace(/\/[^/]+$/, '') || null,
     error: error ? { name: error.name, message: error.message } : null,
   };
-  await chrome.storage.local.set({ ttc_last_save: status });
+  await api.storage.local.set({ ttc_last_save: status });
   if (error) return { ok: false, error: error.message, route };
-  await chrome.storage.local.remove(key);
-  const { ttc_pending: legacy } = await chrome.storage.local.get('ttc_pending');
+  await api.storage.local.remove(key);
+  const { ttc_pending: legacy } = await api.storage.local.get('ttc_pending');
   if (legacy?.name === pending.name && legacy.savedAt === pending.savedAt && legacy.tenantKey === pending.tenantKey) {
-    await chrome.storage.local.remove('ttc_pending');
+    await api.storage.local.remove('ttc_pending');
   }
   return { ok: true, path: result.path, route };
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       if (!allowedSender(sender)) { sendResponse({ ok: false, error: 'Unsupported sender' }); return; }
       if (msg?.type === 'ttc-get-route') {
-        const { ttc_route: selection = 'auto' } = await chrome.storage.local.get('ttc_route');
+        const { ttc_route: selection = 'auto' } = await api.storage.local.get('ttc_route');
         sendResponse({ ok: true, selection, route: resolveRoute(selection, msg.tenantKey) });
         return;
       }
@@ -107,21 +120,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       if (msg?.type === 'ttc-open-tab' && typeof msg.url === 'string' && /^https:\/\//.test(msg.url)) {
-        await chrome.tabs.create({ url: msg.url });
+        await api.tabs.create({ url: msg.url });
         sendResponse({ ok: true });
         return;
       }
       if (msg?.type === 'ttc-line-batch' && Array.isArray(msg.lines)) {
-        const st = await chrome.storage.local.get(['ttc_bg_lines', 'ttc_bg_count']);
+        const st = await api.storage.local.get(['ttc_bg_lines', 'ttc_bg_count']);
         const arr = Array.isArray(st.ttc_bg_lines) ? st.ttc_bg_lines : [];
         for (const l of msg.lines) arr.push({ tsMs: l.tsMs, speaker: String(l.speaker || ''), text: String(l.text || '') });
         while (arr.length > LINE_CAP) arr.shift();
-        await chrome.storage.local.set({ ttc_bg_lines: arr, ttc_bg_count: (st.ttc_bg_count || 0) + msg.lines.length, ttc_bg_ts: Date.now() });
+        await api.storage.local.set({ ttc_bg_lines: arr, ttc_bg_count: (st.ttc_bg_count || 0) + msg.lines.length, ttc_bg_ts: Date.now() });
         sendResponse({ ok: true });
         return;
       }
       if (msg?.type === 'ttc-get-lines') {
-        const st = await chrome.storage.local.get('ttc_bg_lines');
+        const st = await api.storage.local.get('ttc_bg_lines');
         sendResponse({ ok: true, lines: Array.isArray(st.ttc_bg_lines) ? st.ttc_bg_lines : [] });
         return;
       }

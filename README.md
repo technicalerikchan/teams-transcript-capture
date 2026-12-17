@@ -1,4 +1,4 @@
-# Teams Transcript Capture — v0.4.0
+# Teams Transcript Capture — v0.5.0
 
 擷取網頁版 Microsoft Teams 的 **即時字幕文字**，會議結束後將 Markdown 逐字稿存入對應 OneDrive 資料夾。**不錄製音訊／影片，也不會啟動 Teams 官方錄影。**
 
@@ -79,3 +79,14 @@ node --check background.js
 ```
 
 Node 測試以瀏覽器 mock 驗證路由、待存稿保留與錯誤流程；Python 測試驗證寫檔與路徑限制。瀏覽器 Native Messaging 連線仍須在重新載入後按「測試 OneDrive 連線」確認。
+
+## Zen Browser（Firefox）版 — v0.5.0
+
+與 Chrome/Arc 共用同一份程式；差異由 `manifest.firefox.json`（MV2、`background.scripts` event page）與薄薄一層 `browser`/`chrome` shim 吸收。
+
+- Native messaging 在 Zen 同樣可用：`python3 native/install.py --extension-id <Arc的32碼ID> --zen`
+  - 會在 `~/Library/Application Support/Zen|Mozilla/NativeMessagingHosts/` 註冊 Firefox 格式（`allowed_extensions`）的 host manifest
+  - `allowed_origins.json` 同時收錄 Chromium origin 與 bare gecko id（host 驗證 argv[1] 兩種都收）
+- 開發/打包：`./build-zen.sh`（產生 `.xpi`）、`./deploy-zen.sh`（重建並裝進所有 Zen profile）
+- 載入：暫時用 `about:debugging` → Load Temporary Add-on；永久安裝把 `.xpi` 拖進 `about:addons`（Zen 允許未簽署）
+- Zen 沒有 File System Access API：分流目的地一律由 native writer 寫入；writer 未安裝時稿件保留在暫存（💾 補存 / ⬇ 備份可下載）

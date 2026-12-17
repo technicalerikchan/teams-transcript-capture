@@ -85,9 +85,12 @@ def read_exact(stream, size):
 
 
 def main():
-    # Chromium supplies the caller origin. No arbitrary extension may use this host.
+    # Caller identity differs per browser and no unlisted extension may use this host:
+    #   Chromium    argv[1] = "chrome-extension://<id>/"
+    #   Firefox/Zen argv[1:] = [<manifest path>, <extension id>]  (Gecko passes both)
+    # Accept the call when ANY supplied identifier is explicitly allow-listed.
     allowed = json.loads(Path(__file__).with_name("allowed_origins.json").read_text())
-    if len(sys.argv) < 2 or sys.argv[1] not in allowed:
+    if not set(sys.argv[1:]) & set(allowed):
         return 1
     routes = load_routes()
     while True:

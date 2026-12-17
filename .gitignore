@@ -2,5 +2,13 @@ node_modules/
 .DS_Store
 *.zip
 .claude/worktrees/
+
+# Zen/Firefox build artifacts
+*.xpi
+dist-zen/
+.pi/
+*.xpi
+dist-zen/
+.pi/
 __pycache__/
 *.pyc
