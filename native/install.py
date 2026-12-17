@@ -37,8 +37,9 @@ def install(extension_ids, home, zen=False, gecko_id=DEFAULT_GECKO_ID):
     launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(root / 'host.py'))} \"$@\"\n")
     launcher.chmod(0o700)
 
-    # host.py checks argv[1] against this list: Chromium sends
-    # chrome-extension://<id>/, Firefox/Zen sends the bare extension ID.
+    # host.py checks every argv identifier against this list: Chromium sends
+    # "chrome-extension://<id>/", Firefox/Zen sends the manifest path plus the
+    # bare extension ID (Gecko: arguments = [manifest path, extension id]).
     allowed_path = root / "allowed_origins.json"
     allowed = []
     if allowed_path.exists():
